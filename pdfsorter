@@ -1,0 +1,117 @@
+#PDF
+
+def iter_pdf_paths(inputs: List[str], recursive: bool) -> Iterable[Path]:
+    seen = set()
+    for raw in inputs:
+        p = Path(raw)
+        if p.is_file("C:\Users\God Gamer 420\Desktop\pdf"):
+            if p.suffix.lower() == ".pdf":
+                rp = p.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    yield p
+        elif p.is_dir():
+            glob = "**/*.pdf" if recursive else "*.pdf"
+            for pdf in p.glob(glob):
+                rp = pdf.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    yield pdf
+        else:
+            print(f"[warn] Not found: {p}")
+
+
+def count_pages(pdf_path: Path) -> int | None:
+    try:
+        with open(pdf_path, "rb") as fh:
+            reader = PdfReader(fh)
+            if reader.is_encrypted:
+                # Try empty-password opening if needed
+                try:
+                    reader.decrypt("")
+                except Exception:
+                    print(f"[skip] Encrypted (cannot open): {pdf_path}")
+                    return None
+            return len(reader.pages)
+    except Exception as e:
+        print(f"[skip] Cannot read {pdf_path}: {e}")
+        return None
+
+
+def has_existing_count_tag(name_stem: str) -> bool:
+    for pat in EXISTING_TAG_PATTERNS:
+        if pat.search(name_stem):
+            return True
+    return False
+
+
+def build_new_name(pdf_path: Path, pages: int, template: str) -> Path:
+    stem = pdf_path.stem
+    # If the stem already contains a count-like tag, strip it before adding the new one.
+    new_stem = stem
+    for pat in EXISTING_TAG_PATTERNS:
+        new_stem = pat.sub("", new_stem).strip()
+    # Collapse redundant spaces/dashes after stripping tags
+    new_stem = re.sub(r"\s{2,}", " ", new_stem)
+    new_stem = re.sub(r"\s*-\s*$", "", new_stem)
+
+    target_stem = template.format(stem=new_stem, pages=pages)
+    target = pdf_path.with_name(f"{target_stem}.pdf")
+
+    # If the target exists, add a numeric suffix
+    if target.exists():
+        base = target_stem
+        i = 2
+        while True:
+            candidate = pdf_path.with_name(f"{base} ({i}).pdf")
+            if not candidate.exists():
+                return candidate
+            i += 1
+    return target
+
+
+def rename_file(src: Path, dst: Path, dry_run: bool = False) -> None:
+    if src.resolve() == dst.resolve():
+        print(f"[keep] {src.name} (already matches template)")
+        return
+    if dry_run:
+        print(f"[dry-run] {src.name} -> {dst.name}")
+    else:
+        src.rename(dst)
+        print(f"[renamed] {src.name} -> {dst.name}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Count pages in PDFs and rename files to include the count.")
+    ap.add_argument("inputs", nargs="+", help="One or more files and/or directories to process")
+    ap.add_argument("-r", "--recursive", action="store_true", help="Recurse into subfolders when inputs include directories")
+    ap.add_argument("-t", "--template", default=DEFAULT_TEMPLATE, help="Filename template using {stem} and {pages}. Default: '%(default)s'")
+    ap.add_argument("--dry-run", action="store_true", help="Show what would happen without renaming")
+    args = ap.parse_args()
+
+    total = 0
+    renamed = 0
+    skipped = 0
+
+    for pdf in iter_pdf_paths(args.inputs, args.recursive):
+        pages = count_pages(pdf)
+        if pages is None:
+            skipped += 1
+            continue
+
+        new_path = build_new_name(pdf, pages, args.template)
+        if new_path == pdf:
+            print(f"[keep] {pdf.name} (no change)")
+        else:
+            rename_file(pdf, new_path, args.dry_run)
+            if not args.dry_run:
+                renamed += 1
+        total += 1
+
+    print("\nSummary:")
+    print(f"  Processed: {total}")
+    print(f"  Renamed:   {renamed}")
+    print(f"  Skipped:   {skipped}")
+
+if __name__ == "__main__":
+    main()
